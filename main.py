@@ -13,32 +13,33 @@ M64 = (1 << 64) - 1
 LIMIT = 2000000
 
 
-def cap_dp(items, W):
+def cap_dp(items, W, bits=64):
     """Max value, capacity W, via SWAR-packed DP over capacities.
 
-    dp is one big int: lane w (64 bits) holds the best value for capacity w.
-    One big-int shift+add updates every lane at once; lane-wise max is done
-    with the guard-bit SWAR compare. Values stay below 2**46, so lanes
-    never carry into each other.
+    dp is one big int: lane w (bits wide) holds the best value for
+    capacity w. One big-int shift+add updates every lane at once; the
+    lane-wise max uses the guard-bit SWAR compare. With 48-bit lanes
+    the big ints are 25% smaller, so every operation is faster; it is
+    safe exactly when lane values stay below 2**47, which the caller
+    guarantees with tv < 2**46 (dp <= tv and val <= tv, so dp + val
+    stays below 2**47). 64-bit lanes are the fallback for huge totals.
     """
     lanes = W + 1
-    mask = (1 << (lanes * 64)) - 1
-    ones = mask // M64
-    h = ones << 63
+    lane_mask = (1 << bits) - 1
+    mask = (1 << (lanes * bits)) - 1
+    ones = mask // lane_mask
+    h = ones << (bits - 1)
     dp = 0
     for wt, val in items:
         rep = val * ones
-        cand = ((dp + rep) << (wt * 64)) & mask
+        cand = ((dp + rep) << (wt * bits)) & mask
         # Lane-wise max via guard bits. cand's guard bits are provably 0
-        # (lane values stay below 2**46), so no & nmask is needed here.
-        # m = ge * M64 spreads each lane's 0/1 flag bit to a full lane:
-        # each set bit sits at a lane start, so the products occupy
-        # disjoint lanes and no carries smear across them.
+        # (lane values stay below 2**(bits - 1)), so no & nmask is needed.
         t = (dp | h) - cand
-        ge = (t & h) >> 63
-        m = ge * M64
+        ge = (t & h) >> (bits - 1)
+        m = (ge << bits) - ge
         dp = (dp & m) | (cand & ~m)
-    return (dp >> (W * 64)) & M64
+    return (dp >> (W * bits)) & lane_mask
 
 
 def val_dp(items, W, total_v):
@@ -60,11 +61,10 @@ def val_dp(items, W, total_v):
         fill = inf_rep & ((1 << (val * 64)) - 1)
         cand = ((shifted | fill) + rep) & mask
         # Lane-wise min via guard bits. cand's guard bits are provably 0
-        # (lane weights stay below 2**62), so no & nmask is needed here;
-        # m = less * M64 spreads each lane's 0/1 flag to a full lane.
+        # (lane weights stay below 2**62), so no & nmask is needed here.
         t = (dp | h) - cand
         less = ((~t) & h) >> 63
-        m = less * M64
+        m = (less << 64) - less
         dp = (dp & m) | (cand & ~m)
     repw = (W + 1) * ones
     # repw's guard bits are 0 (W + 1 < 2**60), so no & nmask is needed.
@@ -156,12 +156,16 @@ def solve_case(items, W, tw, tv):
     if tw <= W:
         return tv
     n = len(items)
+    # 48-bit lanes whenever the total value allows it (always in-spec:
+    # values are at most 10**9, so tv is at most ~2e13 < 2**46); 64-bit
+    # lanes are the fallback for out-of-spec huge totals.
+    bits = 48 if tv < (1 << 46) else 64
     if n * W <= LIMIT and n * tv <= LIMIT:
         if W <= tv:
-            return cap_dp(items, W)
+            return cap_dp(items, W, bits)
         return val_dp(items, W, tv)
     if n * W <= LIMIT:
-        return cap_dp(items, W)
+        return cap_dp(items, W, bits)
     if n * tv <= LIMIT:
         return val_dp(items, W, tv)
     if n <= 30:
