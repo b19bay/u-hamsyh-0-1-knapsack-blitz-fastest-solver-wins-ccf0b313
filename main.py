@@ -8,8 +8,6 @@ Reads /input/<id>.in, writes /output/<id>.out. Stdlib only, no stdin/stdout.
 
 import os
 
-INF = 1 << 61
-M64 = (1 << 64) - 1
 LIMIT = 2000000
 
 
@@ -18,11 +16,12 @@ def cap_dp(items, W, bits=64):
 
     dp is one big int: lane w (bits wide) holds the best value for
     capacity w. One big-int shift+add updates every lane at once; the
-    lane-wise max uses the guard-bit SWAR compare. With 48-bit lanes
-    the big ints are 25% smaller, so every operation is faster; it is
-    safe exactly when lane values stay below 2**47, which the caller
-    guarantees with tv < 2**46 (dp <= tv and val <= tv, so dp + val
-    stays below 2**47). 64-bit lanes are the fallback for huge totals.
+    lane-wise max uses the guard-bit SWAR compare. The caller picks
+    bits = (2*tv).bit_length() + 1, so every lane value stays below
+    2**(bits-1): dp lanes hold at most tv, and dp+val at most 2*tv.
+    Smaller lanes mean proportionally smaller big ints, so every
+    operation is faster; 48-bit lanes are the old fixed choice and
+    64-bit lanes the fallback for out-of-spec huge totals.
     """
     lanes = W + 1
     lane_mask = (1 << bits) - 1
@@ -38,39 +37,48 @@ def cap_dp(items, W, bits=64):
         t = (dp | h) - cand
         ge = (t & h) >> (bits - 1)
         m = (ge << bits) - ge
-        dp = (dp & m) | (cand & ~m)
+        dp = cand ^ ((dp ^ cand) & m)
     return (dp >> (W * bits)) & lane_mask
 
 
-def val_dp(items, W, total_v):
+def val_dp(items, W, total_v, tw):
     """Max value, via SWAR-packed DP over values (min weight per value).
 
-    dp is one big int: lane v (64 bits) holds the minimum weight achieving
-    exactly value v (INF = 2**61 when unachievable). The answer is the
+    dp is one big int: lane v (bits wide) holds the minimum weight achieving
+    exactly value v (INF when unachievable). The answer is the
     highest lane whose weight is at most W, found with one SWAR compare.
+    Lane width is chosen from the total weight tw: INF = 2**B with
+    B = tw.bit_length() (so INF > tw >= any real lane weight), and
+    bits = B + 2, so every lane value — a real weight (<= tw), or
+    INF + one item weight — stays below 2**(bits-1) and the guard-bit
+    compare is exact. Smaller lanes mean proportionally smaller big ints.
     """
+    B = tw.bit_length()
+    INF = 1 << B
+    bits = B + 2
+    lane_mask = (1 << bits) - 1
     lanes = total_v + 1
-    mask = (1 << (lanes * 64)) - 1
-    ones = mask // M64
-    h = ones << 63
+    mask = (1 << (lanes * bits)) - 1
+    ones = mask // lane_mask
+    h = ones << (bits - 1)
     inf_rep = INF * ones
-    dp = inf_rep & ~M64
+    dp = inf_rep & ~lane_mask
     for wt, val in items:
         rep = wt * ones
-        shifted = dp << (val * 64)
-        fill = inf_rep & ((1 << (val * 64)) - 1)
+        shifted = dp << (val * bits)
+        fill = inf_rep & ((1 << (val * bits)) - 1)
         cand = ((shifted | fill) + rep) & mask
         # Lane-wise min via guard bits. cand's guard bits are provably 0
-        # (lane weights stay below 2**62), so no & nmask is needed here.
+        # (lane weights stay below 2**(bits - 1)), so no & nmask is needed.
         t = (dp | h) - cand
-        less = ((~t) & h) >> 63
-        m = (less << 64) - less
-        dp = (dp & m) | (cand & ~m)
+        less = ((~t) & h) >> (bits - 1)
+        m = (less << bits) - less
+        dp = cand ^ ((dp ^ cand) & m)
     repw = (W + 1) * ones
-    # repw's guard bits are 0 (W + 1 < 2**60), so no & nmask is needed.
+    # repw's guard bits are 0 (W + 1 < 2**(bits - 1)), so no & nmask needed.
     t = (dp | h) - repw
     m = (~t) & h
-    return (m.bit_length() - 1 - 63) // 64
+    return (m.bit_length() - 1 - (bits - 1)) // bits
 
 
 def mitm(items, W):
@@ -156,18 +164,23 @@ def solve_case(items, W, tw, tv):
     if tw <= W:
         return tv
     n = len(items)
-    # 48-bit lanes whenever the total value allows it (always in-spec:
-    # values are at most 10**9, so tv is at most ~2e13 < 2**46); 64-bit
-    # lanes are the fallback for out-of-spec huge totals.
-    bits = 48 if tv < (1 << 46) else 64
+    # Lane width follows the data, not a fixed constant: cap_dp lanes
+    # need only (2*tv).bit_length() + 1 bits (dp <= tv, dp + val <= 2*tv,
+    # both below 2**(bits-1)); in-spec tv is at most ~2e13, so bits is
+    # at most 47 — never wider than the old fixed 48. val_dp sizes its
+    # own lanes from tw (see val_dp). 64-bit lanes remain the fallback
+    # only for out-of-spec huge totals (tv >= 2**46).
+    bits = (2 * tv).bit_length() + 1 if tv > 0 else 8
+    if bits > 48 and tv >= (1 << 46):
+        bits = 64
     if n * W <= LIMIT and n * tv <= LIMIT:
         if W <= tv:
             return cap_dp(items, W, bits)
-        return val_dp(items, W, tv)
+        return val_dp(items, W, tv, tw)
     if n * W <= LIMIT:
         return cap_dp(items, W, bits)
     if n * tv <= LIMIT:
-        return val_dp(items, W, tv)
+        return val_dp(items, W, tv, tw)
     if n <= 30:
         return mitm(items, W)
     return branch_bound(items, W)
