@@ -25,14 +25,18 @@ def cap_dp(items, W):
     mask = (1 << (lanes * 64)) - 1
     ones = mask // M64
     h = ones << 63
-    nmask = mask ^ h
     dp = 0
     for wt, val in items:
         rep = val * ones
         cand = ((dp + rep) << (wt * 64)) & mask
-        t = (dp | h) - (cand & nmask)
+        # Lane-wise max via guard bits. cand's guard bits are provably 0
+        # (lane values stay below 2**46), so no & nmask is needed here.
+        # m = ge * M64 spreads each lane's 0/1 flag bit to a full lane:
+        # each set bit sits at a lane start, so the products occupy
+        # disjoint lanes and no carries smear across them.
+        t = (dp | h) - cand
         ge = (t & h) >> 63
-        m = (ge << 64) - ge
+        m = ge * M64
         dp = (dp & m) | (cand & ~m)
     return (dp >> (W * 64)) & M64
 
@@ -48,7 +52,6 @@ def val_dp(items, W, total_v):
     mask = (1 << (lanes * 64)) - 1
     ones = mask // M64
     h = ones << 63
-    nmask = mask ^ h
     inf_rep = INF * ones
     dp = inf_rep & ~M64
     for wt, val in items:
@@ -56,9 +59,12 @@ def val_dp(items, W, total_v):
         shifted = dp << (val * 64)
         fill = inf_rep & ((1 << (val * 64)) - 1)
         cand = ((shifted | fill) + rep) & mask
-        t = (dp | h) - (cand & nmask)
+        # Lane-wise min via guard bits. cand's guard bits are provably 0
+        # (lane weights stay below 2**62), so no & nmask is needed here;
+        # m = less * M64 spreads each lane's 0/1 flag to a full lane.
+        t = (dp | h) - cand
         less = ((~t) & h) >> 63
-        m = (less << 64) - less
+        m = less * M64
         dp = (dp & m) | (cand & ~m)
     repw = (W + 1) * ones
     t = (dp | h) - (repw & nmask)
