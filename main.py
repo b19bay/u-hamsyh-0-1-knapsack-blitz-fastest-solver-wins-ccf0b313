@@ -103,8 +103,17 @@ def branch_bound(items, W):
 
     The rules guarantee every case meets a bound above, so this should
     never run; it is here so an out-of-spec case still gets an exact answer.
+    The density sort and the fractional bound are both integer-exact, so
+    the bound is a provable upper bound (no float error, and weight-0
+    items sort first instead of dividing by zero).
     """
-    items = sorted(items, key=lambda x: x[1] / x[0], reverse=True)
+    from functools import cmp_to_key
+
+    def _denser(a, b):
+        # Negative when a sorts before b: a has the higher value density.
+        return b[1] * a[0] - a[1] * b[0]
+
+    items = sorted(items, key=cmp_to_key(_denser))
     n = len(items)
     best = [0]
     stack = [(0, 0, 0)]
@@ -123,7 +132,7 @@ def branch_bound(items, W):
                 bound += vj
                 cap -= wj
             else:
-                bound += vj * cap / wj + 1
+                bound += (vj * cap) // wj + 1
                 break
         if bound <= best[0]:
             continue
