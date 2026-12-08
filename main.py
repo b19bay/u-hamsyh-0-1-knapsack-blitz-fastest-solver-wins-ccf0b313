@@ -67,7 +67,8 @@ def val_dp(items, W, total_v):
         m = less * M64
         dp = (dp & m) | (cand & ~m)
     repw = (W + 1) * ones
-    t = (dp | h) - (repw & nmask)
+    # repw's guard bits are 0 (W + 1 < 2**60), so no & nmask is needed.
+    t = (dp | h) - repw
     m = (~t) & h
     return (m.bit_length() - 1 - 63) // 64
 
