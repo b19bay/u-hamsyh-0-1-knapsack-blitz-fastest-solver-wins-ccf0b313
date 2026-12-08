@@ -1,0 +1,186 @@
+"""0/1 Knapsack Blitz — exact solver, fastest per case.
+
+Dispatches per case on the four bounds the rules guarantee:
+  all-fit fast path -> SWAR-packed capacity DP -> SWAR-packed value DP
+  -> meet-in-the-middle (n <= 30) -> branch-and-bound safety net.
+Reads /input/<id>.in, writes /output/<id>.out. Stdlib only, no stdin/stdout.
+"""
+
+import os
+
+INF = 1 << 61
+M64 = (1 << 64) - 1
+LIMIT = 2000000
+
+
+def cap_dp(items, W):
+    """Max value, capacity W, via SWAR-packed DP over capacities.
+
+    dp is one big int: lane w (64 bits) holds the best value for capacity w.
+    One big-int shift+add updates every lane at once; lane-wise max is done
+    with the guard-bit SWAR compare. Values stay below 2**46, so lanes
+    never carry into each other.
+    """
+    lanes = W + 1
+    mask = (1 << (lanes * 64)) - 1
+    ones = mask // M64
+    h = ones << 63
+    nmask = mask ^ h
+    dp = 0
+    for wt, val in items:
+        rep = val * ones
+        cand = ((dp + rep) << (wt * 64)) & mask
+        t = (dp | h) - (cand & nmask)
+        ge = (t & h) >> 63
+        m = (ge << 64) - ge
+        dp = (dp & m) | (cand & ~m)
+    return (dp >> (W * 64)) & M64
+
+
+def val_dp(items, W, total_v):
+    """Max value, via SWAR-packed DP over values (min weight per value).
+
+    dp is one big int: lane v (64 bits) holds the minimum weight achieving
+    exactly value v (INF = 2**61 when unachievable). The answer is the
+    highest lane whose weight is at most W, found with one SWAR compare.
+    """
+    lanes = total_v + 1
+    mask = (1 << (lanes * 64)) - 1
+    ones = mask // M64
+    h = ones << 63
+    nmask = mask ^ h
+    inf_rep = INF * ones
+    dp = inf_rep & ~M64
+    for wt, val in items:
+        rep = wt * ones
+        shifted = dp << (val * 64)
+        fill = inf_rep & ((1 << (val * 64)) - 1)
+        cand = ((shifted | fill) + rep) & mask
+        t = (dp | h) - (cand & nmask)
+        less = ((~t) & h) >> 63
+        m = (less << 64) - less
+        dp = (dp & m) | (cand & ~m)
+    repw = (W + 1) * ones
+    t = (dp | h) - (repw & nmask)
+    m = (~t) & h
+    return (m.bit_length() - 1 - 63) // 64
+
+
+def mitm(items, W):
+    """Meet in the middle for n <= 30: split, enumerate, sort + prefix max."""
+    import bisect
+
+    half = len(items) // 2
+    right = items[half:]
+    r = [(0, 0)]
+    for wt, val in right:
+        r += [(w + wt, v + val) for w, v in r if w + wt <= W]
+    r.sort()
+    rw = []
+    rv = []
+    best = -1
+    for w, v in r:
+        if v > best:
+            best = v
+            rw.append(w)
+            rv.append(v)
+    ans = 0
+    left = items[:half]
+    l = [(0, 0)]
+    for wt, val in left:
+        l += [(w + wt, v + val) for w, v in l if w + wt <= W]
+    for w, v in l:
+        i = bisect.bisect_right(rw, W - w) - 1
+        if i >= 0:
+            tot = v + rv[i]
+            if tot > ans:
+                ans = tot
+    return ans
+
+
+def branch_bound(items, W):
+    """Safety net: exact branch and bound with a fractional upper bound.
+
+    The rules guarantee every case meets a bound above, so this should
+    never run; it is here so an out-of-spec case still gets an exact answer.
+    """
+    items = sorted(items, key=lambda x: x[1] / x[0], reverse=True)
+    n = len(items)
+    best = [0]
+    stack = [(0, 0, 0)]
+    while stack:
+        i, w, v = stack.pop()
+        if v > best[0]:
+            best[0] = v
+        if i >= n:
+            continue
+        rem = W - w
+        bound = v
+        cap = rem
+        for j in range(i, n):
+            wj, vj = items[j]
+            if wj <= cap:
+                bound += vj
+                cap -= wj
+            else:
+                bound += vj * cap / wj + 1
+                break
+        if bound <= best[0]:
+            continue
+        wt, val = items[i]
+        if w + wt <= W:
+            stack.append((i + 1, w + wt, v + val))
+        stack.append((i + 1, w, v))
+    return best[0]
+
+
+def solve_case(items, W, tw, tv):
+    if not items:
+        return 0
+    if tw <= W:
+        return tv
+    n = len(items)
+    if n * W <= LIMIT and n * tv <= LIMIT:
+        if W <= tv:
+            return cap_dp(items, W)
+        return val_dp(items, W, tv)
+    if n * W <= LIMIT:
+        return cap_dp(items, W)
+    if n * tv <= LIMIT:
+        return val_dp(items, W, tv)
+    if n <= 30:
+        return mitm(items, W)
+    return branch_bound(items, W)
+
+
+def main():
+    names = sorted(x for x in os.listdir('/input') if x.endswith('.in'))
+    name = names[0]
+    with open('/input/' + name, 'rb') as f:
+        data = f.read()
+    nums = list(map(int, data.split()))
+    t = nums[0]
+    idx = 1
+    out = []
+    for _ in range(t):
+        n = nums[idx]
+        W = nums[idx + 1]
+        idx += 2
+        usable = []
+        tw = 0
+        tv = 0
+        for _ in range(n):
+            w = nums[idx]
+            v = nums[idx + 1]
+            idx += 2
+            if w <= W and v > 0:
+                usable.append((w, v))
+                tw += w
+                tv += v
+        out.append(str(solve_case(usable, W, tw, tv)))
+    outname = name[:-3] + '.out' if name.endswith('.in') else name + '.out'
+    with open('/output/' + outname, 'w') as f:
+        f.write('\n'.join(out) + '\n')
+
+
+main()
