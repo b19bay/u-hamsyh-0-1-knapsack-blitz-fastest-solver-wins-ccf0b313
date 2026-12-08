@@ -154,9 +154,16 @@ def solve_case(items, W, tw, tv):
 
 
 def main():
-    names = sorted(x for x in os.listdir('/input') if x.endswith('.in'))
+    # The harness mounts the input/output dirs at /input and /output inside
+    # a container; outside one (the kit's process driver) it hands them over
+    # as MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR instead. Read the env vars
+    # with the container paths as fallback, exactly as the kit's reference
+    # program does.
+    input_dir = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
+    output_dir = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
+    names = sorted(x for x in os.listdir(input_dir) if x.endswith('.in'))
     name = names[0]
-    with open('/input/' + name, 'rb') as f:
+    with open(input_dir + '/' + name, 'rb') as f:
         data = f.read()
     nums = list(map(int, data.split()))
     t = nums[0]
@@ -179,7 +186,7 @@ def main():
                 tv += v
         out.append(str(solve_case(usable, W, tw, tv)))
     outname = name[:-3] + '.out' if name.endswith('.in') else name + '.out'
-    with open('/output/' + outname, 'w') as f:
+    with open(output_dir + '/' + outname, 'w') as f:
         f.write('\n'.join(out) + '\n')
 
 
